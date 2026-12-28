@@ -68,7 +68,7 @@ import { actorRefusal, closeOldHosts, ComputerCiLink, socketProtocol, staleProto
 import { asSlackHasIt, type BridgeRows, decode, deliveryRefusal, encode } from "./host-bridge.js";
 import type { OrgCiSettings } from "../org/contract.js";
 import type { SessionSurface } from "../../api-objects/objects.js";
-import type { BillingNotice, SlackRpc } from "../slack/contract.js";
+import { type BillingNotice, PLAN_LIMIT, type SlackRpc } from "../slack/contract.js";
 import { type Access, type Principal, byOf } from "../../auth/principal.js";
 import { type Dead, OWED_PURPOSE, owed } from "../../durable/outbox.js";
 import { alarms } from "../../durable/alarms.js";
@@ -3516,9 +3516,13 @@ export class ComputerDurableObject extends DurableObject<ComputerEdgeEnv> implem
    */
   private async outOfCredits(key: string): Promise<void> {
     const sessionId = this.sessionIdOf(key);
-    if (!sessionId || !this.runnerSession(key)) return;
-    console.log(JSON.stringify({ level: "info", event: "computer.turn_refused_credits", accountId: this.accountId() }));
-    this.owePaywall(sessionId, await refusal(this.env, this.accountId()));
+    const session = this.runnerSession(key);
+    if (!sessionId || !session) return;
+    const why = await refusal(this.env, this.accountId());
+    // Work 216: the owner's Claude plan hit its limit, so the turn fell back to our models, and there are no credits to run on.
+    const planLimit = (why.haltReason === null || why.haltReason === "credits_empty") && this.access.models.seatLimited?.(session.ownerId) === true;
+    console.log(JSON.stringify({ level: "info", event: "computer.turn_refused_credits", accountId: this.accountId(), ...(planLimit ? { planLimit } : {}) }));
+    this.owePaywall(sessionId, planLimit ? { ...why, haltReason: PLAN_LIMIT } : why);
   }
 
   /**
